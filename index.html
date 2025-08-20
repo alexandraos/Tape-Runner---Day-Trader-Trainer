@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Tape Runner — Canvas Candles + Scoreboard</title>
+<style>
+  :root { color-scheme: dark;
+    --bg:#0b0f14; --panel:#0f172a; --line:#111827; --text:#e5e7eb; --muted:#94a3b8;
+    --up:#22c55e; --down:#ef4444; --pulse:#38bdf8;
+  }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font-family: system-ui, -apple-system, Segoe UI, Roboto, Inter, sans-serif; }
+  .wrap { height:100%; display:flex; flex-direction:column; }
+  header { padding:10px 12px; border-bottom:1px solid var(--line); background:linear-gradient(90deg,#0b0f14,#0b0f1c); }
+  header h1 { margin:0; font-size:18px; font-weight:700 }
+  .statusbar { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; font-size:12px; color:var(--muted) }
+  .pill { padding:4px 8px; border:1px solid #1f2937; border-radius:10px; background:#0b1220; color:#cbd5e1 }
+  .main { display:flex; min-height:0; flex:1 }
+  .controls { display:flex; gap:8px; padding:10px; flex-wrap:wrap; background:var(--panel); border-bottom:1px solid var(--line); align-items:center; }
+  select, button, input[type=range] { background:#0b1220; color:var(--text); border:1px solid #1f2937; border-radius:10px; padding:10px 12px; font-size:14px }
+  button.primary { background:linear-gradient(180deg,#0ea5e9,#0284c7); border:0; }
+  button.good { background:linear-gradient(180deg,#22c55e,#16a34a); border:0;}
+  button.warn { background:linear-gradient(180deg,#f59e0b,#d97706); border:0;}
+  button.bad  { background:linear-gradient(180deg,#ef4444,#dc2626); border:0;}
+  button:disabled { opacity:.45 }
+  .flex { display:flex; gap:10px; align-items:center }
+  .grow { flex:1 }
+  #status { color:var(--muted); font-size:13px }
+  #chartCol { display:flex; flex-direction:column; flex:1; min-width:0; }
+  #chartBox { position:relative; flex:1; background:#0a0f16; min-height:50vh; }
+  canvas { width:100%; height:100%; display:block; }
+  .hud { position:absolute; left:10px; top:10px; font-size:12px; color:#cbd5e1; background:rgba(15,23,42,.78); padding:6px 8px; border:1px solid #1f2937; border-radius:8px }
+  .pnl { font-weight:700 }
+  .pnl.pos { color:#34d399 }
+  .pnl.neg { color:#f87171 }
+  #loader { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.35); backdrop-filter: blur(2px); visibility:hidden }
+  #loader.show{ visibility:visible }
+  .dots { display:flex; gap:6px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--up); animation: b 1s infinite alternate }
+  .dot:nth-child(2){ animation-delay:.2s; background:var(--pulse) }
+  .dot:nth-child(3){ animation-delay:.4s; background:#a78bfa }
+  @keyframes b { from{transform:translateY(0)} to{transform:translateY(-8px)} }
+  /* Scoreboard */
+  #boardCol { width: 320px; max-width: 40vw; border-left:1px solid var(--line); background:#0c121b; display:flex; flex-direction:column; }
+  #boardHeader { padding:10px; border-bottom:1px solid var(--line); font-weight:700; display:flex; align-items:center; justify-content:space-between }
+  #board { overflow:auto; padding:8px; gap:8px; display:flex; flex-direction:column; }
+  .row { border:1px solid #1f2937; background:#0b1220; border-radius:10px; padding:8px; font-size:12px; }
+  .row .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .row .meta { color:var(--muted); }
+  .row .pnl { font-weight:800; }
+  .row .pnl.pos { color:#34d399 }
+  .row .pnl.neg { color:#f87171 }
+  @media (max-width: 900px){
+    #boardCol { width: 100%; max-width: none; order: 2; }
+    .main { flex-direction:column; }
+  }
+  footer { padding:8px 10px; color:var(--muted); font-size:12px; text-align:center; border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Tape Runner · day trading trainer</h1>
+    <div class="statusbar">
+      <span class="pill">Equity: <b id="eqTxt">$10,000</b></span>
+      <span class="pill">Session P&L: <b id="sessTxt">0.00%</b></span>
+      <span class="pill">Trades: <b id="tradesTxt">0</b></span>
+      <span class="pill">Rounds: <b id="roundsTxt">0</b></span>
+    </div>
+  </header>
+
+  <div class="controls">
+    <div class="flex">
+      <label for="universe">Market</label>
+      <select id="universe">
+        <option value="mixed" selected>Mixed</option>
+        <option value="stocks">US Stocks</option>
+        <option value="forex">Forex</option>
+      </select>
+      <button id="newRun" class="primary">Start / Next</button>
+      <button id="resetBtn">Reset Session</button>
+    </div>
+
+    <div class="flex">
+      <button id="playPause">▶️ Play</button>
+      <button id="stepBtn">⏭️ Step</button>
+      <button id="buyBtn" class="good" disabled>Buy</button>
+      <button id="shortBtn" class="bad" disabled>Short</button>
+      <button id="tpBtn" class="warn" disabled>🎉 Take Profit</button>
+    </div>
+
+    <div class="flex grow" style="justify-content:flex-end">
+      <label for="speed">Speed</label>
+      <input id="speed" type="range" min="120" max="1200" value="420" />
+      <span id="status">Ready.</span>
+    </div>
+  </div>
+
+  <div class="main">
+    <div id="chartCol">
+      <div id="chartBox">
+        <canvas id="c"></canvas>
+        <div class="hud" id="hud">
+          Symbol: <b id="symTxt">—</b> ·
+          Bar <span id="idxTxt">0</span>/<span id="lenTxt">0</span> ·
+          Pos: <span id="posTxt">Flat</span> ·
+          Last Trade: <span id="lastTradeTxt" class="pnl">0.00%</span> ·
+          Session: <span id="sessionTxt" class="pnl">0.00%</span>
+        </div>
+        <div id="loader"><div class="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div></div>
+      </div>
+      <footer>FX cleaned + pip-scaled; scoreboard persists across rounds. For training only.</footer>
+    </div>
+
+    <aside id="boardCol">
+      <div id="boardHeader">
+        <span>Scoreboard</span>
+        <button id="clearBoard" title="Clear scoreboard">Clear</button>
+      </div>
+      <div id="board"></div>
+    </aside>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+<script>
+/* ================= CANVAS ================= */
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha:false });
+function resizeCanvas() {
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const w = canvas.clientWidth || canvas.parentElement.clientWidth;
+  const h = canvas.clientHeight || Math.floor(window.innerHeight*0.6);
+  canvas.width = Math.floor(w*dpr); canvas.height = Math.floor(h*dpr);
+  canvas.style.width = w+'px'; canvas.style.height = h+'px';
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+addEventListener('resize', ()=>{ resizeCanvas(); draw(); });
+resizeCanvas();
+
+/* ============== UTIL & UI ============== */
+const log = (...a)=>console.log('[TapeRunner]', ...a);
+const statusEl = document.getElementById('status');
+function setStatus(msg){ statusEl.textContent = msg; log(msg); }
+const loader = document.getElementById('loader');
+function setLoader(v){ loader.classList.toggle('show', v); }
+
+function fmtMoney(x){ return '$' + x.toLocaleString(undefined,{maximumFractionDigits:2}); }
+function signPct(p){ return (p>=0?'+':'') + p.toFixed(2) + '%'; }
+
+function isForexSym(sym){
+  const s = (sym||'').toUpperCase();
+  return /^[A-Z]{6}$/.test(s); // EURUSD, USDJPY, etc.
+}
+function fxScaleFor(sym){
+  // Scale for visual clarity in pips: JPY pairs ~2-3 decimals, others ~4-5
+  if(!isForexSym(sym)) return 1;
+  return sym.toUpperCase().endsWith('JPY') ? 100 : 10000;
+}
+function fmtPx(sym, px){
+  if(!isForexSym(sym)) return px.toFixed(px>=100?2:4);
+  return (sym.endsWith('JPY') ? px.toFixed(3) : px.toFixed(5));
+}
+
+/* ============== DATA HELPERS ============== */
+function parseStooqCSV(csv){
+  const lines = csv.trim().split('\n');
+  const out=[];
+  for(let i=1;i<lines.length;i++){
+    const [date, open, high, low, close, vol] = lines[i].split(',');
+    if(!date) continue;
+    const o=+open, h=+high, l=+low, c=+close;
+    if(!Number.isFinite(c) || h<=0 || l<=0 || h<l) continue;
+    out.push({ t: new Date(date), o, h, l, c, v:+(vol||0) });
+  }
+  return out;
+}
+async function fetchStooq(symbol, timeoutMs=9000){
+  const s = symbol.toLowerCase();
+  const url = `https://stooq.com/q/d/l/?s=${encodeURIComponent(s)}&i=d`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(), timeoutMs);
+  try{
+    const res = await fetch(url, { signal: ctrl.signal, cache:'no-store' });
+    clearTimeout(timer);
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const csv = await res.text();
+    const data = parseStooqCSV(csv);
+    if(data.length < 30) throw new Error('Too few candles');
+    return data;
+  }catch(e){
+    clearTimeout(timer);
+    // mirror
+    const proxy = `https://r.jina.ai/http://stooq.com/q/d/l/?s=${encodeURIComponent(s)}&i=d`;
+    const res2 = await fetch(proxy, { cache:'no-store' });
+    if(!res2.ok) throw e;
+    const csv2 = await res2.text();
+    const data2 = parseStooqCSV(csv2);
+    if(data2.length < 30) throw e;
+    return data2;
+  }
+}
+// Clean typical FX glitches (zeros/spikes)
+function cleanForexData(rows) {
+  const out = [];
+  let prevClose = null;
+  for (const d of rows) {
+    if (!Number.isFinite(d.o) || !Number.isFinite(d.h) || !Number.isFinite(d.l) || !Number.isFinite(d.c)) continue;
+    if (d.h <= 0 || d.l <= 0 || d.h < d.l) continue;
+    const mid = d.c || d.o || (d.h+d.l)/2;
+    const dayRangePct = (d.h - d.l) / Math.max(1e-9, mid) * 100;
+    if (dayRangePct > 5.0) continue; // outlier
+    if (prevClose && Math.abs(d.c/prevClose - 1)*100 > 5.0) continue; // gap outlier
+    out.push(d);
+    prevClose = d.c;
+  }
+  return out.length >= 50 ? out : rows.filter(x=>x.h>0 && x.l>0);
+}
+
+/* ============== UNIVERSE ============== */
+const STOCKS = ["AAPL","MSFT","NVDA","AMZN","META","GOOGL","TSLA","AMD","NFLX","INTC","BA","BABA","DIS","SHOP","SQ","PLTR","COIN","UBER","CRM","PINS"];
+const FOREX  = ["EURUSD","USDJPY","GBPUSD","USDCHF","AUDUSD","USDCAD","NZDUSD","EURJPY","GBPJPY","EURGBP"];
+function pickSymbol(mode){
+  if(mode==="stocks") return STOCKS[Math.floor(Math.random()*STOCKS.length)];
+  if(mode==="forex")  return FOREX[Math.floor(Math.random()*FOREX.length)];
+  return Math.random()<0.5 ? pickSymbol("stocks") : pickSymbol("forex");
+}
+
+/* ============== SESSION & SCOREBOARD ============== */
+let equity = 10000;
+let sessionPct = 0;
+let trades = 0;
+let rounds = 0;
+const eqTxt = document.getElementById('eqTxt');
+const sessTxt = document.getElementById('sessTxt');
+const tradesTxt = document.getElementById('tradesTxt');
+const roundsTxt = document.getElementById('roundsTxt');
+function updateSessionUI(){
+  eqTxt.textContent = fmtMoney(equity);
+  sessTxt.textContent = signPct(sessionPct);
+  tradesTxt.textContent = String(trades);
+  roundsTxt.textContent = String(rounds);
+}
+const boardEl = document.getElementById('board');
+let scoreboard = []; // {round, symbol, side, entry, exit, pct, bars}
+function renderBoard(){
+  boardEl.innerHTML = scoreboard.map(r=>{
+    const s = r.side ? (r.side>0?'Long':'Short') : 'No trade';
+    const pnlClass = r.pct>0.01?'pos':(r.pct<-0.01?'neg':'');
+    return `<div class="row">
+      <div class="top">
+        <div><b>Round ${r.round}</b> · ${r.symbol}</div>
+        <div class="pnl ${pnlClass}">${signPct(r.pct)}</div>
+      </div>
+      <div class="meta">${s}${r.entry?` @ ${r.entry}`:''}${r.exit?` → ${r.exit}`:''} · Bars: ${r.bars}</div>
+    </div>`;
+  }).join('');
+}
+document.getElementById('clearBoard').onclick = ()=>{ scoreboard=[]; renderBoard(); };
+
+/* ============== GAME STATE ============== */
+let series = [];
+let idx = 0, playing = false, timer = null, speed = 420;
+let posSide = 0;     // 0 flat, +1 long, -1 short
+let entryPx = null;
+let symbol = '—';
+let lastTradePct = 0;
+let displayScale = 1; // FX pip scale for rendering only
+
+const hud = {
+  sym: document.getElementById('symTxt'),
+  i:   document.getElementById('idxTxt'),
+  len: document.getElementById('lenTxt'),
+  pos: document.getElementById('posTxt'),
+  last:document.getElementById('lastTradeTxt'),
+  sess:document.getElementById('sessionTxt'),
+};
+function lastClose() { return series[Math.max(0, idx-1)]?.c ?? series[0]?.c ?? 0; }
+function pnlPct(){
+  if(posSide===0 || entryPx==null) return 0;
+  const px = lastClose();
+  return (posSide>0 ? (px/entryPx-1) : (entryPx/px-1)) * 100;
+}
+
+/* ============== SCALER (robust) ============== */
+function percentile(arr, p){
+  if(arr.length===0) return 0;
+  const a = arr.slice().sort((x,y)=>x-y);
+  const i = (a.length-1)*p;
+  const lo = Math.floor(i), hi = Math.ceil(i);
+  if(lo===hi) return a[lo];
+  const w = i-lo;
+  return a[lo]*(1-w) + a[hi]*w;
+}
+
+/* ============== RENDERER ============== */
+function draw(upto = idx) {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  ctx.fillStyle = '#0b1117';
+  ctx.fillRect(0,0,w,h);
+  if (!series.length) return;
+
+  const left=10, right=10, top=8, bottom=22;
+  const drawW=w-left-right, drawH=h-top-bottom;
+
+  const vis = series.slice(0, Math.max(1, Math.min(upto, series.length)));
+
+  // Build pool with display-scaled, cleaned values (avoid FX tiny lines)
+  const pool = [];
+  for (const d of vis) {
+    const H = d.h*displayScale, L = d.l*displayScale, C = d.c*displayScale;
+    if (!Number.isFinite(H) || !Number.isFinite(L) || H<=0 || L<=0 || H<L) continue;
+    const dayRangePct = (H - L) / Math.max(1e-9, C) * 100;
+    if (dayRangePct <= 5.0) pool.push(H, L);
+  }
+  const highs = pool.length ? pool : vis.map(d=>d.h*displayScale);
+  const lows  = pool.length ? pool : vis.map(d=>d.l*displayScale);
+
+  let hi = percentile(highs, 0.99);
+  let lo = percentile(lows,  0.01);
+  if(hi - lo < 1e-6){ hi += 0.5; lo -= 0.5; }
+  const rng = Math.max(1e-9, hi-lo);
+  const xStep = Math.max(3, drawW/Math.max(30, vis.length));
+  const x = i => left + i*xStep;
+  const y = v => top + (hi - Math.min(Math.max(v, lo), hi)) * (drawH/rng);
+
+  // grid
+  ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+  ctx.lineWidth = 1; ctx.beginPath();
+  for(let i=0;i<5;i++){ const gy = top + i*(drawH/4); ctx.moveTo(left,gy); ctx.lineTo(left+drawW,gy); }
+  ctx.stroke();
+
+  // candles
+  for(let i=0;i<vis.length;i++){
+    const d=vis[i]; const xi = Math.floor(x(i));
+    const o=d.o*displayScale, c=d.c*displayScale, hH=d.h*displayScale, lL=d.l*displayScale;
+    const yO=y(o), yC=y(c), yH=y(hH), yL=y(lL);
+    const up = c >= o;
+
+    // wick
+    ctx.strokeStyle = up? '#22c55e' : '#ef4444';
+    ctx.beginPath(); ctx.moveTo(xi, yH); ctx.lineTo(xi, yL); ctx.stroke();
+
+    // body (min height for visibility)
+    ctx.fillStyle = up? 'rgba(34,197,94,0.9)' : 'rgba(239,68,68,0.9)';
+    const bodyTop = Math.min(yO,yC);
+    const bodyH = Math.max(2, Math.abs(yC-yO));
+    const bodyW = Math.max(3, xStep*0.7);
+    ctx.fillRect(xi-bodyW/2, bodyTop, bodyW, bodyH);
+  }
+
+  // last price line
+  const last = vis[vis.length-1];
+  ctx.strokeStyle = 'rgba(56,189,248,0.65)';
+  ctx.setLineDash([6,6]);
+  ctx.beginPath(); ctx.moveTo(left, y(last.c*displayScale)); ctx.lineTo(left+drawW, y(last.c*displayScale)); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // HUD
+  hud.i.textContent = String(Math.min(idx, series.length));
+  hud.len.textContent = String(series.length);
+  hud.pos.textContent = posSide===0 ? 'Flat' : (posSide>0 ? 'Long' : 'Short');
+  hud.last.textContent = signPct(lastTradePct);
+  hud.last.classList.toggle('pos', lastTradePct > 0.01);
+  hud.last.classList.toggle('neg', lastTradePct < -0.01);
+  hud.sess.textContent = signPct(sessionPct);
+  hud.sess.classList.toggle('pos', sessionPct > 0.01);
+  hud.sess.classList.toggle('neg', sessionPct < -0.01);
+}
+
+/* ============== FLOW ============== */
+let prevRoundSummary = null; // capture at round end
+
+async function startNewRun(){
+  // finalize previous round on "Next" if we haven't yet
+  if(series.length){
+    finalizeRound('next');
+  }
+
+  clearInterval(timer); playing=false;
+  posSide=0; entryPx=null; idx=0; draw(0);
+
+  const mode = document.getElementById('universe').value;
+  symbol = pickSymbol(mode);
+  displayScale = fxScaleFor(symbol);
+  hud.sym.textContent = symbol;
+  setStatus(`Loading ${symbol}…`);
+  setLoader(true);
+
+  try{
+    let data = await fetchStooq(symbol);
+    if(isForexSym(symbol)) data = cleanForexData(data);
+    if(data.length > 220){
+      const start = Math.floor(Math.random()*(data.length-200));
+      data = data.slice(start, start+200);
+    }
+    series = data;
+    setStatus(`Loaded ${symbol} (${series.length} candles).`);
+  }catch(e){
+    console.warn('Fetch failed; generating fallback.', e);
+    // Generate a clean random walk near FX/stock magnitude depending on symbol
+    const base = isForexSym(symbol) ? (symbol.endsWith('JPY')?130:1.10) : 100;
+    series = (function(n=180,start=base){
+      let p=start, out=[];
+      for(let i=0;i<n;i++){
+        const d=new Date(2022,0,1+i);
+        if(d.getDay()===0 || d.getDay()===6) continue;
+        const step=(Math.random()-0.5)* (isForexSym(symbol)? 0.01 : 2.0);
+        const o=p + (Math.random()-0.5)* (isForexSym(symbol)? 0.005 : 0.8);
+        const c=Math.max(1e-6, o+step);
+        const h=Math.max(o,c)+(isForexSym(symbol)? 0.005:1.2);
+        const l=Math.min(o,c)-(isForexSym(symbol)? 0.005:1.2);
+        out.push({t:d,o,h,l,c,v:0}); p=c;
+      } return out;
+    })();
+    setStatus(`Using fallback series (${series.length}).`);
+  }finally{
+    setLoader(false);
+  }
+
+  draw(0);
+  rounds += 1;
+  updateSessionUI();
+
+  // Preroll a bit then pause for decision
+  const preroll = Math.min(20, Math.floor(series.length*0.12));
+  await playUntil(preroll);
+  playing=false;
+  document.getElementById('buyBtn').disabled=false;
+  document.getElementById('shortBtn').disabled=false;
+  setStatus('Decision point: Buy or Short? ▶️ to resume.');
+}
+
+function step(){
+  if(idx < series.length){ idx++; draw(idx); }
+  if(idx >= series.length){
+    clearInterval(timer); playing=false;
+    document.getElementById('playPause').textContent='▶️ Play';
+    setStatus('End of run.');
+    finalizeRound('end');
+  }
+}
+
+function togglePlay(){
+  if(!series.length){ setStatus('No data yet. Tap Start / Next.'); return; }
+  if(playing){
+    clearInterval(timer); playing=false;
+    document.getElementById('playPause').textContent='▶️ Play';
+    setStatus('Paused.');
+  } else {
+    playing=true;
+    document.getElementById('playPause').textContent='⏸️ Pause';
+    timer = setInterval(()=>{
+      if(posSide===0 && idx>10 && Math.random()<0.03){
+        clearInterval(timer); playing=false;
+        document.getElementById('playPause').textContent='▶️ Play';
+        document.getElementById('buyBtn').disabled=false;
+        document.getElementById('shortBtn').disabled=false;
+        setStatus('Decision point: Buy or Short?');
+      } else {
+        step();
+      }
+    }, speed);
+  }
+}
+
+async function playUntil(target){
+  playing=true;
+  document.getElementById('playPause').textContent='⏸️ Pause';
+  return new Promise(resolve=>{
+    timer && clearInterval(timer);
+    timer = setInterval(()=>{
+      step();
+      if(idx >= target){
+        clearInterval(timer); playing=false;
+        document.getElementById('playPause').textContent='▶️ Play';
+        resolve();
+      }
+    }, speed);
+  });
+}
+
+function enterLong(){
+  if(posSide!==0) return;
+  posSide=+1; entryPx = lastClose();
+  document.getElementById('buyBtn').disabled=true;
+  document.getElementById('shortBtn').disabled=true;
+  setStatus(`Long ${symbol} @ ${fmtPx(symbol, entryPx)}. ▶️ to resume.`);
+  draw(idx);
+}
+function enterShort(){
+  if(posSide!==0) return;
+  posSide=-1; entryPx = lastClose();
+  document.getElementById('buyBtn').disabled=true;
+  document.getElementById('shortBtn').disabled=true;
+  setStatus(`Short ${symbol} @ ${fmtPx(symbol, entryPx)}. ▶️ to resume.`);
+  draw(idx);
+}
+
+function takeProfit(){
+  if(posSide===0 || entryPx==null){ setStatus('No open position.'); return; }
+  const pct = pnlPct();
+  lastTradePct = pct;
+  trades += 1;
+  sessionPct += pct;
+  equity = equity * (1 + pct/100);
+  updateSessionUI();
+  setStatus(`Closed ${symbol}: ${pct.toFixed(2)}% (Session ${sessionPct.toFixed(2)}%)`);
+  confetti({ particleCount: Math.min(240, 70 + Math.abs(pct)*8), spread: 70, origin:{ y: 0.85 } });
+  // save as latest round summary snapshot
+  prevRoundSummary = { symbol, side: posSide, entry: fmtPx(symbol, entryPx), exit: fmtPx(symbol, lastClose()), pct, bars: idx };
+  posSide = 0; entryPx = null; draw(idx);
+}
+
+function finalizeRound(reason){
+  // Push a scoreboard row for the just-finished round
+  if(!series.length) return; // nothing loaded yet
+  const roundIdx = rounds; // current round index
+  let row;
+  if(prevRoundSummary){
+    row = { round: roundIdx, ...prevRoundSummary };
+  } else {
+    row = { round: roundIdx, symbol, side: 0, entry: null, exit: null, pct: 0, bars: idx };
+  }
+  scoreboard.push(row);
+  renderBoard();
+  prevRoundSummary = null;
+  setStatus(`Round ${roundIdx} saved (${reason}).`);
+}
+
+/* ============== UI BINDINGS ============== */
+document.getElementById('newRun').addEventListener('click', startNewRun);
+document.getElementById('playPause').addEventListener('click', togglePlay);
+document.getElementById('stepBtn').addEventListener('click', step);
+document.getElementById('buyBtn').addEventListener('click', enterLong);
+document.getElementById('shortBtn').addEventListener('click', enterShort);
+document.getElementById('tpBtn').addEventListener('click', takeProfit);
+document.getElementById('speed').addEventListener('input', e=>{
+  speed = +e.target.value;
+  if(playing){ clearInterval(timer); togglePlay(); togglePlay(); }
+});
+document.getElementById('resetBtn').addEventListener('click', ()=>{
+  equity = 10000; sessionPct = 0; trades = 0; rounds = 0;
+  scoreboard = []; renderBoard(); updateSessionUI();
+  series=[]; idx=0; posSide=0; entryPx=null; lastTradePct=0; symbol='—'; displayScale=1;
+  draw(0);
+  setStatus('Session reset.');
+});
+
+// TP button enable while position open
+setInterval(()=>{ document.getElementById('tpBtn').disabled = (posSide===0); }, 250);
+
+// Boot
+updateSessionUI();
+setStatus('Tap Start / Next to load a symbol.');
+draw(0);
+</script>
+</body>
+</html>
